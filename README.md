@@ -10,7 +10,7 @@ For the full ten-project ecosystem map, see `sure-master/docs/SURE-STACK-OVERVIE
 |---------|-------------|-----------|
 | [components](./components/) | **Start here if you are new.** Write a database table, get a working validated form. No HTML written by hand. | sure-factor, sure-ui |
 | [grouped-form](./grouped-form/) | Schema-defined sections, aligned grid — reduce cognitive load on long forms with two CSS variables. | sure-factor, sure-ui |
-| [chatbot](./chatbot/) | Lightweight in-memory chatbot with configurable LLM provider, API keys, models, and themes. A 26-step E2E browser suite included. | sure-factor, sure-gentic, sure-state, sure-ui, sure-web-testing |
+| [chatbot](./chatbot/) | Lightweight in-memory chatbot with configurable LLM provider, API keys, models, and themes. A 31-step E2E browser suite included. | sure-factor, sure-gentic, sure-state, sure-ui, sure-web-testing |
 
 ## Meet the stack
 
@@ -42,7 +42,7 @@ Point sure-factor at a SQL schema and get production-grade form UIs — validate
 
 A persistent Playwright session behind an MCP server: launch once, then navigate, inspect DOM, capture console and network logs, screenshot, and even record video — step by step, state preserved between calls. Vision analysis swaps providers with one env var, and any MCP-aware agent can take the wheel.
 
-*In the chatbot:* the 26-step E2E suite (`chatbot/tests/`) boots the real server, signs in, switches themes, chats, and screenshots — all through this library. It's both the test harness and a demo of agentic browser control.
+*In the chatbot:* the 31-step E2E suite (`chatbot/tests/`) boots the real server, signs in, switches themes, chats, and screenshots — all through this library. It's both the test harness and a demo of agentic browser control.
 
 ## Projects at a glance
 
