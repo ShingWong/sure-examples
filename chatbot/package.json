@@ -7,7 +7,7 @@
   "scripts": {
     "generate": "node scripts/generate.mjs",
     "start": "tsx server.js",
-    "setup": "npm install && npm --prefix ../../sure-gentic run build && npm --prefix ../../sure-state run build && npm --prefix ../../sure-ui run build && npm --prefix ../../sure-factor run build && npm run generate",
+    "setup": "npm --prefix ../../sure-gentic run build && npm --prefix ../../sure-state run build && npm --prefix ../../sure-ui run build && npm --prefix ../../sure-factor run build && npm install && npm run generate",
     "test": "cd tests && python3 run_tests.py"
   },
   "devDependencies": {

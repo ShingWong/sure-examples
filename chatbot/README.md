@@ -34,7 +34,7 @@
 │  │  sure-web-testing (E2E tests)                     │   │
 │  │  BrowserManager — launch, navigate, interact,     │   │
 │  │  inspect DOM/console/network between every step   │   │
-│  │  26 tests covering full chat UI flow              │   │
+│  │  31 tests covering full chat UI flow              │   │
 │  └───────────────────────────────────────────────────┘   │
 └───────────────────────────────────────────────────────────┘
 ```
@@ -43,10 +43,21 @@
 
 ```bash
 cd sure-examples/chatbot
-npm run setup              # install, build the file: linked sure-* deps, generate forms
+# The sure-* dependencies are local checkouts (`file:` in package.json), not
+# registry ranges. Their dist/ output must exist before npm links them.
+npm --prefix ../../sure-gentic run build
+npm --prefix ../../sure-state run build
+npm --prefix ../../sure-ui run build
+npm --prefix ../../sure-factor run build
+npm install                  # links file:../../sure-* into node_modules
+npm run generate             # schema.sql -> public/generated/form.js
 npm start                    # tsx server.js
 # → http://localhost:3001
 ```
+
+`npm run setup` wraps the same sequence (install, the four local builds, then
+generate). If you edit a local sure-* package, rebuild it; `npm install` alone
+only re-links the existing `dist/`.
 
 Open the browser. The chatbot starts in mock mode — no API key needed. Type a message, and the mock provider returns a canned response.
 
@@ -56,7 +67,7 @@ Open the browser. The chatbot starts in mock mode — no API key needed. Type a 
 python3 -m venv .venv
 .venv/bin/pip install -e /path/to/sure-web-testing
 .venv/bin/playwright install chromium
-.venv/bin/python tests/run_tests.py    # 26 tests, all pass
+.venv/bin/python tests/run_tests.py    # 31 tests, all pass
 ```
 
 The runner stops stale chatbot servers on port 3001 before starting
@@ -93,6 +104,48 @@ message parts. Backend mapping is per-provider (images/PDFs native on
 OpenAI, Anthropic, and Google; spreadsheets/Word docs are noted as
 unsupported by most chat APIs). Attachments are capped at 3MB.
 
+## CRT console proof
+
+Ask `calculate 12*8` in mock mode. The mock provider calls the `calculator`
+tool deterministically, and the reply is followed by a `.sure-console` block —
+the visible proof that the agentic loop really executed a tool:
+
+```
+┌──────────────────────────────────────────────────────┐
+│ 1 tool                              [Amber ▾] [⧉]   │
+│ ┌──────────────────────────────────────────────────┐ │
+│ │ $ calculator {"expression":"12*8"}               │ │
+│ │ = 96                                             │ │
+│ │ # 4ms                                            │ │
+│ └──────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────┘
+```
+
+How it is wired:
+
+- **Server trace.** `Agent.runToolLoop` returns only `{ data, toolsUsed }`.
+  `server.js` wraps the singleton registry's `execute()` (sure-gentic is not
+  modified) and uses `AsyncLocalStorage` so concurrent requests keep separate
+  traces. Each entry is `{ name, args, result, ms }`, plus `error` on failure.
+  A trace holds at most 8 calls; every serialized field is capped at 4 KiB and
+  truncated with `…`. Key-like argument names and provider-key patterns are
+  redacted. The successful `POST /api/chat` response is:
+  `{ message, toolsUsed, toolTrace }`.
+- **Theme CSS.** `GET /api/theme` returns
+  `compose({ theme, console: true })`, so the opt-in `.sure-console`,
+  `.sure-console__toolbar`, `.sure-console__transcript` and `.sure-pane-grid`
+  rules ship with all four themes. The console tokens follow the theme, so it
+  also renders correctly in the light Nord/Forest themes.
+- **UI.** `public/index.html` builds the console with `createElement` +
+  `textContent` — tool output is never injected as HTML. `data-phosphor`
+  defaults to `amber`; the selector switches it to `green`, `white`, or
+  `theme` (theme tokens). The copy action carries
+  `title="Copy Output (Ctrl+Shift+C)"` and the same `aria-label`, matching the
+  sure-factor `horizontal-icon-menu` shortcut contract. Clicking it copies the
+  plain transcript with `navigator.clipboard.writeText` and shows the existing
+  toast; focusing the transcript and pressing Ctrl+Shift+C does the same. The
+  legacy `🔧 Used: …` line is kept, and the console sits beneath it.
+
 ## How it showcases each project
 
 ### sure-gentic — LLM Provider Abstraction
@@ -112,6 +165,8 @@ const result = await agent.runToolLoop(
   { maxRounds: 5 },
 )
 // → { success: true, data: '...', toolsUsed: ['calculator'] }
+// The chatbot's request scope records the full trace separately:
+// → { message, toolsUsed: ['calculator'], toolTrace: [{ name, args, result, ms }] }
 ```
 
 Switching from OpenAI to Anthropic in the UI changes `AI_PROVIDER` and creates a new `Agent` — no code changes, no imports to swap. The same pattern works for testing with the `mock` provider.
@@ -270,7 +325,7 @@ needs no build step.
 
 ### sure-web-testing — E2E Browser Testing
 
-26 E2E tests run against the real chatbot using sure-web-testing's `BrowserManager`. The test script at `tests/test_chatbot.py` demonstrates multi-step browser testing:
+31 E2E tests run against the real chatbot using sure-web-testing's `BrowserManager`. The test script at `tests/test_chatbot.py` demonstrates multi-step browser testing:
 
 ```python
 from browser import BrowserManager
@@ -291,7 +346,7 @@ screenshot = mgr.screenshot()
 mgr.close()
 ```
 
-The suite has 26 steps:
+The suite has 31 steps:
 
 | # | Test | What it verifies |
 |---|------|-----------------|
@@ -311,16 +366,21 @@ The suite has 26 steps:
 | 14 | `close settings` | Modal closes |
 | 15 | `send message` | Text fills and send button works |
 | 16 | `verify response` | Assistant response appears in DOM |
-| 17 | `screenshot with messages` | Chat with conversation captured |
-| 18 | `console logs` | Browser console captured |
-| 19 | `network requests` | API calls logged |
-| 20 | `clear messages` | Clear button works |
-| 21 | `new conversation` | New conversation button works |
-| 22 | `verify new conversation` | Clean state after new conversation |
-| 23 | `preview panel` | Right-hand preview panel opens and renders |
-| 24 | `key management` | Generated API Keys form opens |
-| 25 | `screenshot final` | Final state captured |
-| 26 | `close` | Browser session cleaned up |
+| 17 | `send tool message` | Sends `calculate 12*8` to the mock provider |
+| 18 | `wait for tool console` | Waits for `.sure-console` to appear |
+| 19 | `verify tool console` | Transcript names `calculator` and `96`; copy button `title`/`aria-label` exact; amber default; phosphor selector labelled |
+| 20 | `copy tool console` | Click copies transcript (asserted via instrumented `navigator.clipboard.writeText`) and Ctrl+Shift+C repeats it; toast shown |
+| 21 | `switch phosphor` | `data-phosphor` changes `amber → green → amber` |
+| 22 | `screenshot with messages` | Chat with console captured |
+| 23 | `console logs` | Browser console captured |
+| 24 | `network requests` | API calls logged |
+| 25 | `clear messages` | Clear button works |
+| 26 | `new conversation` | New conversation button works |
+| 27 | `verify new conversation` | Clean state after new conversation |
+| 28 | `preview panel` | Right-hand preview panel opens and renders |
+| 29 | `key management` | Generated API Keys form opens |
+| 30 | `screenshot final` | Final state captured |
+| 31 | `close` | Browser session cleaned up |
 
 Each step asserts against the live DOM — element text, attributes, or the
 CSS the app actually injected. Assertions are scoped to a specific element
@@ -329,6 +389,13 @@ rather than the whole page, because `page.content()` includes inline
 pass by matching a JavaScript string literal instead of anything visible.
 
 Each step is a separate browser interaction — the session stays alive between calls, and you can inspect DOM, console, network, and screenshots between every step.
+
+Clipboard note: Playwright's default context does not grant `clipboard-read`,
+and `BrowserManager` exposes no `grant_permissions()`. The copy step therefore
+uses the `ALLOW_EVALUATE` escape hatch (set by `tests/run_tests.py`) to wrap
+`navigator.clipboard.writeText` with a recorder that still delegates to the
+real method. The test asserts the exact transcript text handed to the API —
+not merely that the button exists — and the toast confirms the visible result.
 
 #### Run the tests
 
@@ -404,17 +471,29 @@ Create a new conversation.
 
 ### `POST /api/chat`
 
-Send a message and get a response:
+Send a message and get a response. When a tool fired, `toolTrace` carries the
+bounded execution record (at most 8 entries, 4 KiB per serialized field):
 
 ```json
-{ "conversationId": "1743000000000", "message": "Hello!" }
+{ "conversationId": "1743000000000", "message": "calculate 12*8" }
 
-→ { "message": { "id": "1", "role": "assistant", "content": "Hi! How can I help?", "timestamp": 1743000100000 } }
+→ {
+  "message": { "id": "1", "role": "assistant", "content": "12*8 = 96 (mock calculation)", "timestamp": 1743000100000 },
+  "toolsUsed": ["calculator"],
+  "toolTrace": [
+    { "name": "calculator", "args": { "expression": "12*8" },
+      "result": "{\"expression\":\"12*8\",\"result\":96,\"formatted\":\"96\"}", "ms": 4 }
+  ]
+}
 ```
+
+Failed calls carry an `error` string instead of `result`.
 
 ### `GET /api/theme?name=nord`
 
-Returns raw CSS for one of the four exposed themes (`nord`, `forest`, `dracula`, `dark`).
+Returns CSS for one of the four exposed themes (`nord`, `forest`, `dracula`,
+`dark`), composed with the opt-in CRT console layer
+(`compose({ theme, console: true })`). Unknown names return 404.
 
 ### `GET /api/tools`
 
@@ -455,7 +534,7 @@ chatbot/
       fields.json  ← the same field specs as plain data, for inspection
   tests/
     run_tests.py   ← test runner (starts server, runs tests, cleans up)
-    test_chatbot.py ← 26 E2E tests using sure-web-testing BrowserManager
+    test_chatbot.py ← 31 E2E tests using sure-web-testing BrowserManager
 ```
 
 ## Extending

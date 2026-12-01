@@ -83,6 +83,15 @@
   .message.error { border-left: 3px solid var(--error); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
+  /* ── CRT tool console (sure-ui console layer) ──
+     The palette comes from the served theme CSS custom properties, so it
+     follows the active theme in light and dark modes. */
+  .tool-console { align-self: flex-start; width: min(100%, 52rem); }
+  .tool-console .sure-console__toolbar { flex-wrap: wrap; }
+  .tool-console .sure-console__transcript { max-height: 18rem; }
+  .tool-console .sure-console__select { background: var(--console-bg); color: var(--console-fg); border: 1px solid var(--console-border); border-radius: 4px; padding: 0.125rem 0.25rem; font: inherit; font-size: 0.75rem; }
+  .tool-console .sure-console__select:focus-visible { outline: 2px solid var(--console-accent); outline-offset: 1px; }
+
   /* ── Input ── */
   .input-resize { height:4px; cursor:ns-resize; background:transparent; flex-shrink:0; }
   .input-resize:hover, .input-resize:active { background:var(--accent); }
@@ -826,6 +835,102 @@ function renderMarkdown(text) {
   return html
 }
 
+// ── Tool console (sure-ui CRT layer) ──
+// Everything below uses textContent/createElement: tool arguments and results
+// are untrusted model/tool output and must never be injected as raw HTML.
+function toolTraceResultText(entry) {
+  if (entry.error) return '! ' + entry.error
+  const raw = entry.result == null ? '' : String(entry.result)
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'result' in parsed) {
+      return '= ' + (typeof parsed.result === 'string' ? parsed.result : JSON.stringify(parsed.result))
+    }
+  } catch {}
+  return '= ' + (raw || '(no result)')
+}
+
+function appendToolConsole(trace) {
+  const container = document.getElementById('messages')
+  const el = document.createElement('div')
+  el.className = 'sure-console tool-console'
+  el.dataset.phosphor = 'amber'
+
+  const toolbar = document.createElement('div')
+  toolbar.className = 'sure-console__toolbar'
+
+  const status = document.createElement('span')
+  status.className = 'sure-console__status'
+  status.textContent = trace.length + (trace.length === 1 ? ' tool' : ' tools')
+  toolbar.appendChild(status)
+
+  const actions = document.createElement('span')
+  actions.className = 'sure-console__actions'
+
+  const select = document.createElement('select')
+  select.className = 'sure-console__select'
+  select.setAttribute('aria-label', 'Console phosphor')
+  for (const [value, label] of [['amber', 'Amber'], ['green', 'Green'], ['white', 'White'], ['theme', 'Theme']]) {
+    const opt = document.createElement('option')
+    opt.value = value
+    opt.textContent = label
+    select.appendChild(opt)
+  }
+  select.value = 'amber'
+  select.addEventListener('change', () => { el.dataset.phosphor = select.value })
+  actions.appendChild(select)
+
+  const copy = document.createElement('button')
+  copy.type = 'button'
+  copy.className = 'sure-console__action tool-console-copy'
+  copy.title = 'Copy Output (Ctrl+Shift+C)'
+  copy.setAttribute('aria-label', 'Copy Output (Ctrl+Shift+C)')
+  copy.textContent = '⧉'
+  copy.addEventListener('click', () => copyToolConsole(el))
+  actions.appendChild(copy)
+
+  toolbar.appendChild(actions)
+
+  const transcript = document.createElement('pre')
+  transcript.className = 'sure-console__transcript'
+  transcript.tabIndex = 0
+  transcript.setAttribute('aria-label', 'Tool transcript')
+  const lines = []
+  for (const entry of trace) {
+    const args = entry.args === undefined ? ''
+      : (typeof entry.args === 'string' ? entry.args : JSON.stringify(entry.args))
+    lines.push('$ ' + entry.name + (args ? ' ' + args : ''))
+    lines.push(toolTraceResultText(entry))
+    if (entry.ms != null) lines.push('# ' + entry.ms + 'ms')
+  }
+  transcript.textContent = lines.join('\n')
+
+  el.appendChild(toolbar)
+  el.appendChild(transcript)
+  container.appendChild(el)
+  container.scrollTop = container.scrollHeight
+}
+
+function copyToolConsole(el) {
+  const transcript = el.querySelector('.sure-console__transcript')
+  const text = transcript ? transcript.textContent : ''
+  if (!text) return
+  navigator.clipboard.writeText(text)
+    .then(() => showToast('info', 'Copied console output'))
+    .catch(() => showToast('error', 'Copy failed'))
+}
+
+// Ctrl+Shift+C copies when focus is inside a console (the transcript is
+// tabbable), so the shortcut never hijacks the composer.
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey && e.shiftKey) || (e.key || '').toLowerCase() !== 'c') return
+  const active = document.activeElement
+  const consoleEl = active && active.closest ? active.closest('.sure-console') : null
+  if (!consoleEl) return
+  e.preventDefault()
+  copyToolConsole(consoleEl)
+})
+
 function appendMessage(role, content, imageUrl) {
   const container = document.getElementById('messages')
   const el = document.createElement('div')
@@ -1085,6 +1190,9 @@ async function sendMessage() {
       appendMessage(data.message.role, data.message.content)
       if (data.toolsUsed && data.toolsUsed.length) {
         appendMessage('assistant', '🔧 Used: ' + data.toolsUsed.join(', '))
+      }
+      if (Array.isArray(data.toolTrace) && data.toolTrace.length) {
+        appendToolConsole(data.toolTrace)
       }
     }
     if (data.error) {

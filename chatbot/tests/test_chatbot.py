@@ -113,34 +113,49 @@ def run_all_tests(mgr):
     # ── 16. Wait for response and verify ──
     step('verify response', lambda: _check_response(mgr))
 
-    # ── 17. Take screenshot with conversation ──
+    # ── 17. Send a deterministic tool-calling message ──
+    step('send tool message', lambda: _send_message(mgr, 'calculate 12*8'))
+
+    # ── 18. Wait for the CRT console proof ──
+    step('wait for tool console', lambda: _wait_for_tool_console(mgr))
+
+    # ── 19. Verify transcript and copy-button contract ──
+    step('verify tool console', lambda: _check_tool_console(mgr))
+
+    # ── 20. Copy the transcript and assert the copied text ──
+    step('copy tool console', lambda: _copy_tool_console(mgr))
+
+    # ── 21. Switch the phosphor palette and back ──
+    step('switch phosphor', lambda: _switch_phosphor(mgr))
+
+    # ── 22. Take screenshot with conversation ──
     step('screenshot with messages', lambda: mgr.screenshot())
 
-    # ── 18. Get console logs ──
+    # ── 23. Get console logs ──
     step('console logs', lambda: _check_console(mgr))
 
-    # ── 19. Get network requests ──
+    # ── 24. Get network requests ──
     step('network requests', lambda: _check_network(mgr))
 
-    # ── 20. Clear messages ──
+    # ── 25. Clear messages ──
     step('clear messages', lambda: _clear_messages(mgr))
 
-    # ── 21. Create new conversation ──
+    # ── 26. Create new conversation ──
     step('new conversation', lambda: _new_conversation(mgr))
 
-    # ── 22. Verify the new conversation state ──
+    # ── 27. Verify the new conversation state ──
     step('verify new conversation', lambda: _check_new_conversation(mgr))
 
-    # ── 23. Preview panel test ──
+    # ── 28. Preview panel test ──
     step('preview panel', lambda: test_preview_panel(mgr))
 
-    # ── 24. Key management test ──
+    # ── 29. Key management test ──
     step('key management', lambda: test_key_management(mgr))
 
-    # ── 25. Final screenshot ──
+    # ── 30. Final screenshot ──
     step('screenshot final', lambda: mgr.screenshot())
 
-    # ── 26. Close browser ──
+    # ── 31. Close browser ──
     step('close', lambda: mgr.close())
 
     return results
@@ -304,6 +319,129 @@ def _check_response(mgr):
     # Both the prompt and the reply should be present.
     assert 'Hello! What can you do?' in body, 'the sent message is not shown'
     return {'messages_text': body[:120]}
+
+
+# ── CRT console proof ───────────────────────────────────────────────────
+# The mock provider deterministically calls `calculator` for "calculate 12*8".
+# The server returns { message, toolsUsed, toolTrace }; the UI renders the
+# trace in a .sure-console block.
+
+def _wait_for_tool_console(mgr):
+    result = mgr.wait_for('.sure-console', timeout=15000)
+    assert result['status'] == 'ok', f'tool console never appeared: {result}'
+    # Let the append + scroll settle before reading text.
+    time.sleep(0.2)
+    return True
+
+
+def _check_tool_console(mgr):
+    transcript = _text(mgr, '.tool-console .sure-console__transcript')
+    assert transcript, '.sure-console__transcript is empty'
+    assert 'calculator' in transcript, \
+        f'transcript does not name the calculator tool: {transcript!r}'
+    assert '96' in transcript, \
+        f'transcript does not contain the mock result (96): {transcript!r}'
+    assert '$ calculator' in transcript, \
+        f'transcript does not show the invocation line: {transcript!r}'
+
+    # The copy action follows the same title/aria-label contract as the
+    # sure-factor horizontal-icon-menu shortcut.
+    copy_btn = '.tool-console .tool-console-copy'
+    expected = 'Copy Output (Ctrl+Shift+C)'
+    assert _attr(mgr, copy_btn, 'title') == expected, \
+        f'copy title is {_attr(mgr, copy_btn, "title")!r}, expected {expected!r}'
+    assert _attr(mgr, copy_btn, 'aria-label') == expected, \
+        f'copy aria-label is {_attr(mgr, copy_btn, "aria-label")!r}, expected {expected!r}'
+
+    # The console starts in amber, and the phosphor control is keyboard aware.
+    assert _attr(mgr, '.tool-console', 'data-phosphor') == 'amber', \
+        'console did not default to data-phosphor="amber"'
+    assert _present(mgr, '.tool-console .sure-console__select'), 'phosphor selector missing'
+    assert _attr(mgr, '.tool-console .sure-console__select', 'aria-label') == 'Console phosphor', \
+        'phosphor selector lacks its accessible name'
+    return {'transcript': transcript[:160]}
+
+
+def _copy_tool_console(mgr):
+    """Click copy, then Ctrl+Shift+C, and assert the exact text handed to the
+    clipboard API.
+
+    Playwright's default context does not grant clipboard-read, and
+    BrowserManager exposes no grant_permissions() call. We therefore use the
+    ALLOW_EVALUATE escape hatch to wrap navigator.clipboard.writeText with a
+    recorder (still delegating to the real method) and read back what the app
+    wrote. This asserts the app's own copy path, not merely that a button
+    exists; the toast gives a second, user-visible confirmation.
+    """
+    install = """(() => {
+      window.__sureCopied = null;
+      const clip = navigator.clipboard || {};
+      const original = typeof clip.writeText === 'function' ? clip.writeText : null;
+      const wrapped = function (text) {
+        window.__sureCopied = String(text);
+        if (original) {
+          try { return original.call(clip, text).catch(() => {}); } catch (e) { return Promise.resolve(); }
+        }
+        return Promise.resolve();
+      };
+      try {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: wrapped, readText: clip.readText },
+        });
+      } catch (e) {
+        clip.writeText = wrapped;
+      }
+      return true;
+    })()"""
+    result = mgr.evaluate(install)
+    assert result['status'] == 'ok', f'clipboard recorder install failed: {result}'
+
+    result = mgr.click('.tool-console .tool-console-copy')
+    assert result['status'] == 'ok', f'copy button click failed: {result}'
+    time.sleep(0.3)
+
+    copied = mgr.evaluate('window.__sureCopied')
+    assert copied['status'] == 'ok', f'reading captured clipboard text failed: {copied}'
+    text = copied.get('data', {}).get('result')
+    assert text, 'copy button did not call navigator.clipboard.writeText'
+    assert 'calculator' in text and '96' in text, \
+        f'copied text does not contain the tool/result: {text!r}'
+
+    # The existing toast is shown on success.
+    toast = _text(mgr, '.toast')
+    assert 'Copied' in toast, f'no copy toast shown (got {toast!r})'
+
+    # The same path is reachable from the keyboard shortcut.
+    mgr.evaluate('window.__sureCopied = null')
+    result = mgr.press('.tool-console .sure-console__transcript', 'Control+Shift+C')
+    assert result['status'] == 'ok', f'Ctrl+Shift+C press failed: {result}'
+    time.sleep(0.2)
+    shortcut = mgr.evaluate('window.__sureCopied')
+    assert shortcut['status'] == 'ok'
+    shortcut_text = shortcut.get('data', {}).get('result')
+    assert shortcut_text and 'calculator' in shortcut_text and '96' in shortcut_text, \
+        f'Ctrl+Shift+C did not copy the transcript: {shortcut_text!r}'
+    return {'copied_chars': len(text), 'shortcut': True}
+
+
+def _switch_phosphor(mgr):
+    console_sel = '.tool-console'
+    select_sel = '.tool-console .sure-console__select'
+    assert _attr(mgr, console_sel, 'data-phosphor') == 'amber', 'console did not start amber'
+
+    result = mgr.select_option(select_sel, 'green')
+    assert result['status'] == 'ok', f'phosphor select failed: {result}'
+    time.sleep(0.2)
+    assert _attr(mgr, console_sel, 'data-phosphor') == 'green', \
+        'data-phosphor did not change to green'
+
+    result = mgr.select_option(select_sel, 'amber')
+    assert result['status'] == 'ok', f'phosphor switch-back failed: {result}'
+    time.sleep(0.2)
+    assert _attr(mgr, console_sel, 'data-phosphor') == 'amber', \
+        'data-phosphor did not return to amber'
+    return {'phosphor': 'amber'}
 
 
 def _check_console(mgr):
