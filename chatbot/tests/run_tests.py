@@ -37,6 +37,10 @@ def main():
         pythonpath = swt_src
     env['PYTHONPATH'] = pythonpath
     env['ALLOW_EVALUATE'] = 'true'
+    # BrowserManager reads the flag from this process's environment, not from
+    # the copy handed to the server subprocess. The console copy assertion
+    # needs evaluate() to read back the clipboard call.
+    os.environ['ALLOW_EVALUATE'] = 'true'
 
     # Stop stale servers from manual runs before starting the current one
     from chatbot_cleanup import stop_stale_chatbot_servers

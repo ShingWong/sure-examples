@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC = path.join(__dirname, 'public')
@@ -262,6 +263,95 @@ function enabledToolNames() {
   applyToolConfig()
   return ToolRegistryService.getInstance().getActive().map(t => t.name)
 }
+
+// ── Per-request tool trace ──
+// runToolLoop returns only { data, toolsUsed }, so the console proof needs its
+// own record of what the model actually asked each tool to do. The registry is
+// a singleton, so AsyncLocalStorage keeps concurrent requests from mixing
+// traces. sure-gentic is untouched: we wrap the instance's existing execute().
+const TOOL_TRACE_MAX_ENTRIES = 8
+const TOOL_TRACE_MAX_TEXT = 4096
+const toolTraceStore = new AsyncLocalStorage()
+let toolTracerInstalled = false
+
+function redactSecrets(text) {
+  return String(text)
+    .replace(/(sk-[a-zA-Z0-9]{10,}|AIza[0-9A-Za-z_-]{35}|ant-api[0-9a-f]{32})/g, '[REDACTED]')
+}
+
+function sanitizeTraceValue(value, depth = 0, seen = new WeakSet()) {
+  if (value == null) return value
+  if (typeof value === 'string') return redactSecrets(value)
+  if (typeof value !== 'object') return value
+  if (depth > 4) return '[max depth]'
+  if (seen.has(value)) return '[circular]'
+  seen.add(value)
+  if (Array.isArray(value)) return value.slice(0, 50).map(v => sanitizeTraceValue(v, depth + 1, seen))
+  const out = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (Object.keys(out).length >= 50) break
+    if (/^(api[-_]?key|key|token|secret|password|authorization|cookie)$/i.test(k)) out[k] = '[REDACTED]'
+    else out[k] = sanitizeTraceValue(v, depth + 1, seen)
+  }
+  return out
+}
+
+// Serialize a trace value to a bounded string. This is what /api/chat returns,
+// so the client never renders anything larger than 4 KiB per field.
+function traceText(value) {
+  let text
+  if (typeof value === 'string') text = redactSecrets(value)
+  else {
+    try { text = JSON.stringify(sanitizeTraceValue(value)) } catch { text = redactSecrets(value) }
+  }
+  if (text === undefined || text === null) text = ''
+  if (text.length > TOOL_TRACE_MAX_TEXT) text = text.slice(0, TOOL_TRACE_MAX_TEXT) + '…'
+  return text
+}
+
+function traceArgs(value) {
+  const text = traceText(value)
+  // Keep arguments as a JSON object when they fit; the console can then show
+  // `$ calculator {"expression":"12*8"}` without double-encoding.
+  try { return JSON.parse(text) } catch { return text }
+}
+
+function installToolTracer() {
+  if (toolTracerInstalled) return
+  const registry = ToolRegistryService.getInstance()
+  const originalExecute = registry.execute.bind(registry)
+  registry.execute = async function tracedExecute(toolId, params, context) {
+    const trace = toolTraceStore.getStore()
+    if (!trace) return originalExecute(toolId, params, context)
+    const started = Date.now()
+    try {
+      const out = await originalExecute(toolId, params, context)
+      if (trace.length < TOOL_TRACE_MAX_ENTRIES) {
+        const entry = { name: toolId, args: traceArgs(params), ms: Date.now() - started }
+        if (out.success) entry.result = traceText(out.result)
+        else entry.error = traceText(out.error || 'Tool failed')
+        trace.push(entry)
+      }
+      return out
+    } catch (err) {
+      if (trace.length < TOOL_TRACE_MAX_ENTRIES) {
+        trace.push({
+          name: toolId,
+          args: traceArgs(params),
+          error: traceText(err instanceof Error ? err.message : String(err)),
+          ms: Date.now() - started,
+        })
+      }
+      throw err
+    }
+  }
+  toolTracerInstalled = true
+}
+
+// Install once at module load: subsequent registerBuiltinTools() calls add
+// handlers, not a new execute method.
+installToolTracer()
+
 
 // Shape for GET /api/tools and POST /api/tools responses.
 function toolListJson() {
@@ -781,18 +871,20 @@ const server = http.createServer(async (req, res) => {
         // Agentic loop: the model may call registered tools (web_search,
         // calculator, current_time) via Agent.runToolLoop. Single-shot
         // ChatSkill retired — the loop subsumes it (no-tool turns behave
-        // identically: one completion, straight answer).
-        const result = await agent.runToolLoop(
+        // identically: one completion, straight answer). The AsyncLocalStorage
+        // scope is what lets the registry tracer attach calls to this request.
+        const toolTrace = []
+        const result = await toolTraceStore.run(toolTrace, () => agent.runToolLoop(
           [{ role: 'system', content: 'You are a helpful assistant. You have tools: web_search (web facts, people, news), calculator (math expressions), current_time (date/time), firesearch_search (own indexes). When the user asks something a tool answers better — a calculation, the time/date, fresh facts — call the tool instead of guessing. Say when you used one.' }, ...messages],
           { maxRounds: 5, allowedTools: enabledToolNames() },
-        )
+        ))
 
         const content = result.success ? result.data : `Error: ${result.error}`
         const reply = addMessage(conversationId, 'assistant', content)
         conv.title = conv.messages[0]?.content?.slice(0, 50) ?? conv.title
 
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ message: reply, toolsUsed: result.toolsUsed || [] }))
+        res.end(JSON.stringify({ message: reply, toolsUsed: result.toolsUsed || [], toolTrace }))
       } catch (err) {
         bus.emit('error', { message: err.message, kind: 'chat' })
         const reply = addMessage(conversationId, 'assistant', `Error: ${err.message}`)
@@ -802,14 +894,18 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
-    // GET /api/theme — get theme CSS by name
+    // GET /api/theme — get theme CSS by name (with the opt-in CRT console layer)
     if (req.method === 'GET' && pathname === '/api/theme') {
       const themeName = url.searchParams.get('name') || 'nord'
       try {
-        const { nord, forest, dracula, dark } = await import('sure-ui')
-        const themes = { nord, forest, dracula, dark }
-        const css = themes[themeName]
-        if (!css) { res.writeHead(404); res.end('Theme not found'); return }
+        const { compose } = await import('sure-ui')
+        let css
+        try {
+          css = compose({ theme: themeName, console: true })
+        } catch {
+          // compose() rejects unknown theme names — same 404 as the old map.
+          res.writeHead(404); res.end('Theme not found'); return
+        }
         res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
         res.end(css)
       } catch {
