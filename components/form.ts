@@ -51,7 +51,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
       if (key === 'class') el.className = String(value)
       else if (key.startsWith('on') && typeof value === 'function') {
         el.addEventListener(key.slice(2).toLowerCase(), value as EventListener)
-      } else if (value === true) el.setAttribute(key, '')
+      } else if (key === 'style' && typeof value === 'object' && value !== null) Object.assign(el.style, value)
+      else if (value === true) el.setAttribute(key, '')
       else el.setAttribute(key, String(value))
     }
   }
@@ -86,7 +87,6 @@ export function renderField(
     id,
     class: "sure-form__input",
     name: field.name,
-    value: field.control === 'select' ? value || (field.options?.[0] ?? '') : value,
     required: field.required,
     disabled: field.readOnly === true || busy,
     readOnly: field.readOnly === true,
@@ -109,15 +109,20 @@ export function renderField(
     for (const opt of field.options ?? []) {
       select.appendChild(h('option', { value: opt }, opt))
     }
+    select.value = value || (field.options?.[0] ?? '')
     control = select
   } else if (field.control === 'textarea') {
-    control = h('textarea', { ...common, rows: 5, spellcheck: 'false' })
+    const textarea = h('textarea', { ...common, rows: 5, spellcheck: 'false' })
+    textarea.value = value
+    control = textarea
   } else {
     // The HTML input type comes from the column's SQL type and catalog type,
     // so a money column is a number input and a date is a date picker rather
     // than a text box the browser cannot help with.
     const type = field.control === 'password' ? 'password' : (field.inputType ?? 'text')
-    control = h('input', { ...common, type })
+    const input = h('input', { ...common, type })
+    input.value = value
+    control = input
   }
 
   const label = h('label', { class: "sure-form__label", for: id }, field.label)
